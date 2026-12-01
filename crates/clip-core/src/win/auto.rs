@@ -25,6 +25,34 @@ use crate::{
 /// health checked).
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How long another game has to stay in front before the recording moves to
+/// it: a quick look at another game keeps the replay buffer.
+const SWITCH_AFTER: Duration = Duration::from_secs(10);
+
+/// Another game kept in front while one records, and since when.
+#[derive(Default)]
+struct InFront(Option<(Game, Instant)>);
+
+impl InFront {
+    /// `other`: the game in front, when it isn't the one recording. True once
+    /// it has been in front for `SWITCH_AFTER`.
+    fn long_enough(&mut self, other: Option<&Game>, now: Instant) -> bool {
+        match (other, &self.0) {
+            (None, _) => {
+                self.0 = None;
+                false
+            }
+            (Some(g), Some((same, since))) if same == g => {
+                now.duration_since(*since) >= SWITCH_AFTER
+            }
+            (Some(g), _) => {
+                self.0 = Some((g.clone(), now));
+                false
+            }
+        }
+    }
+}
+
 /// Input for [`AutoRecorder::handle`].
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -156,6 +184,7 @@ pub struct AutoRecorder {
     hdr_window_broken: bool,
     /// Failures in a row that the encoder itself was blamed for.
     encoder_failures: u32,
+    in_front: InFront,
 }
 
 impl AutoRecorder {
@@ -205,6 +234,7 @@ impl AutoRecorder {
                 resume: None,
                 hdr_window_broken: false,
                 encoder_failures: 0,
+                in_front: InFront::default(),
             },
             rx,
         ))
@@ -276,7 +306,22 @@ impl AutoRecorder {
                 let _ = self.stop().await;
                 self.resume = Some(now.game.clone());
             } else {
-                return Ok(None);
+                // Another game played in front (an idle game was left open
+                // when this one started): record that one instead. It starts
+                // on the next scan, as the first of the games in front.
+                let other = self
+                    .running
+                    .iter()
+                    .find(|g| g.foreground && g.game != now.game);
+                if !self
+                    .in_front
+                    .long_enough(other.map(|g| &g.game), Instant::now())
+                {
+                    return Ok(None);
+                }
+                tracing::info!(from = %now.game.name, to = %other.map_or("", |g| &g.game.name), "another game is in front; recording it instead");
+                self.restarts.reset();
+                return self.stop().await.map(|g| g.map(Change::Stopped));
             }
         }
 
@@ -492,6 +537,7 @@ impl AutoRecorder {
         let Some(a) = self.active.take() else {
             return Ok(None);
         };
+        self.in_front = InFront::default();
         a.recorder.stop().await?;
         tracing::info!(game = %a.game.name, "stopped recording");
         Ok(Some(a.game))
@@ -649,6 +695,30 @@ mod tests {
             chosen: Some(Encoder::Nvenc),
             refused: vec![],
         }
+    }
+
+    #[test]
+    fn moves_to_another_game_only_once_it_stays_in_front() {
+        let game = |name: &str| Game {
+            name: name.into(),
+            steam_app_id: None,
+        };
+        let (idle, siege) = (game("Revolution Idle"), game("Rainbow Six Siege"));
+        let t = Instant::now();
+        let s = |n| t + Duration::from_secs(n);
+        let mut w = InFront::default();
+        assert!(!w.long_enough(None, t));
+        assert!(!w.long_enough(Some(&siege), s(0)));
+        assert!(!w.long_enough(Some(&siege), s(9)));
+        // A look at something else starts the wait again.
+        assert!(!w.long_enough(None, s(10)));
+        assert!(!w.long_enough(Some(&siege), s(12)));
+        assert!(
+            !w.long_enough(Some(&idle), s(20)),
+            "a different game starts its own wait"
+        );
+        assert!(!w.long_enough(Some(&siege), s(22)));
+        assert!(w.long_enough(Some(&siege), s(32)));
     }
 
     #[test]
