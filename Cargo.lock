@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "clip-core"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "clip-ipc"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3631,7 +3631,7 @@ dependencies = [
 
 [[package]]
 name = "reruns"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3658,14 +3658,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trash",
+ "webview2-com",
  "windows 0.61.3",
+ "windows-core 0.62.2",
  "winreg 0.55.0",
  "zbus",
 ]
 
 [[package]]
 name = "reruns-setup"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 dependencies = [
  "semver",
  "serde",
@@ -3678,7 +3680,7 @@ dependencies = [
 
 [[package]]
 name = "rerunsctl"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 dependencies = [
  "clip-ipc",
  "serde_json",

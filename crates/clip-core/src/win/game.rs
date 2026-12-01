@@ -133,6 +133,8 @@ pub struct Scanner {
     xbox: HashMap<PathBuf, Option<String>>,
     /// Executables Windows lists as games (lower-cased full paths).
     known: HashSet<String>,
+    /// Steam apps by known-game executable outside any install folder.
+    copies: HashMap<PathBuf, Option<(u32, String)>>,
 }
 
 impl Scanner {
@@ -232,10 +234,22 @@ impl Scanner {
                     steam_app_id: None,
                 }
             } else if known.contains(&exe.to_string_lossy().to_lowercase()) {
-                // On Windows' own list of games.
-                Game {
-                    name: title_or_stem(&title, &stem),
-                    steam_app_id: None,
+                // On Windows' own list of games: a Steam game's copied exe,
+                // or else named by its window.
+                let copied = self
+                    .copies
+                    .entry(exe.clone())
+                    .or_insert_with(|| steam.copied_from(&exe))
+                    .clone();
+                match copied {
+                    Some((id, name)) => Game {
+                        name,
+                        steam_app_id: Some(id),
+                    },
+                    None => Game {
+                        name: title_or_stem(&title, &stem),
+                        steam_app_id: None,
+                    },
                 }
             } else {
                 // Not known to be a game: fullscreen or not, it isn't one.
@@ -270,6 +284,9 @@ impl Scanner {
         self.exes.retain(|pid, _| seen.contains(pid));
         if self.xbox.len() > 256 {
             self.xbox.clear();
+        }
+        if self.copies.len() > 256 {
+            self.copies.clear();
         }
         let mut games: Vec<RunningGame> = games.into_iter().map(|(g, _)| g).collect();
         games.sort_by_key(|g| !g.foreground);
@@ -412,9 +429,59 @@ impl SteamIndex {
         let exe = normalize(exe);
         exe.ancestors().find_map(|dir| self.dirs.get(dir).cloned())
     }
+
+    /// The one install that holds an exe of the same file name at its top
+    /// level, for a game that runs a copy of its exe from elsewhere (Rainbow
+    /// Six Siege runs from `AppData\Local\ubisoft\r6s\multiexe`). Several
+    /// matches name nothing.
+    fn copied_from(&self, exe: &Path) -> Option<(u32, String)> {
+        let name = exe.file_name()?;
+        let mut found = self.dirs.iter().filter(|(dir, _)| dir.join(name).is_file());
+        let (_, app) = found.next()?;
+        found.next().is_none().then(|| app.clone())
+    }
 }
 
 /// Case-insensitive comparison key for Windows paths.
 fn normalize(p: &Path) -> PathBuf {
     PathBuf::from(p.to_string_lossy().to_ascii_lowercase().replace('/', "\\"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_a_copied_exe_by_the_one_install_holding_it() {
+        let root = std::env::temp_dir().join(format!("reruns-copied-exe-{}", std::process::id()));
+        let r6 = root.join("common").join("Tom Clancy's Rainbow Six Siege");
+        let a = root.join("common").join("A");
+        let b = root.join("common").join("B");
+        for (dir, exe) in [(&r6, "RainbowSix.exe"), (&a, "Game.exe"), (&b, "Game.exe")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(exe), b"").unwrap();
+        }
+        let index = SteamIndex {
+            dirs: HashMap::from([
+                (
+                    normalize(&r6),
+                    (359550, "Tom Clancy's Rainbow Six Siege".to_owned()),
+                ),
+                (normalize(&a), (1, "A".to_owned())),
+                (normalize(&b), (2, "B".to_owned())),
+            ]),
+        };
+        let copy = Path::new(r"C:\Users\x\AppData\Local\ubisoft\r6s\multiexe\RainbowSix.exe");
+        assert_eq!(
+            index.copied_from(copy),
+            Some((359550, "Tom Clancy's Rainbow Six Siege".to_owned()))
+        );
+        assert_eq!(
+            index.copied_from(Path::new(r"C:\Games\Game.exe")),
+            None,
+            "two installs hold it"
+        );
+        assert_eq!(index.copied_from(Path::new(r"C:\Games\Other.exe")), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

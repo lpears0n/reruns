@@ -1,8 +1,8 @@
 <!--
   The viewer: a clip opened takes the library's place, opaque, from the
-  window's strip to its bottom edge. In it, one workspace about 1080 px wide
-  (narrower when the window or the picture's height asks), a little above
-  the middle: a quiet header (back, what the clip is, one menu), the picture
+  window's strip to its bottom edge. In it, one workspace as wide as the
+  window (narrower when the picture's height asks), a little above the
+  middle: a quiet header (back, what the clip is, one menu), the picture
   at its own shape, a simple seek bar, and playback beside Copy clip.
   Trim opens the filmstrip and handles when needed; an edited selection
   can be saved as a new copy. Fullscreen is a button away.
@@ -587,14 +587,13 @@
     video.muted = heard.muted
   })
 
-  // The workspace's size. The picture is as wide as the column allows and
+  // The workspace's size. The picture is as wide as the window allows and
   // as tall as leaves room for everything under it; the column then follows
   // the picture (never narrower than NARROWEST). The header and control deck
   // share that column; a portrait or height-limited picture stays centred
   // within it. Wrapped controls are measured before reserving picture room.
   let boxW = $state(0)
   let boxH = $state(0)
-  const COLUMN = 1080
   const NARROWEST = 560
   /** The viewer's own side padding (`px-6`). */
   const SIDE = 24
@@ -603,8 +602,8 @@
   let deckHeight = $state(68)
   const AROUND = $derived(56 + 20 + 12 + deckHeight + 24 + 24)
   const room = $derived(Math.max(0, boxW - SIDE * 2))
-  const pictureW = $derived(Math.min(room, COLUMN, Math.max(120, boxH - AROUND) * aspect))
-  const columnW = $derived(Math.min(room, COLUMN, Math.max(pictureW, NARROWEST)))
+  const pictureW = $derived(Math.min(room, Math.max(120, boxH - AROUND) * aspect))
+  const columnW = $derived(Math.min(room, Math.max(pictureW, NARROWEST)))
 
   // Opened from a card: its picture flies into this one, once it is laid out.
   let playerEl: HTMLDivElement | undefined = $state()

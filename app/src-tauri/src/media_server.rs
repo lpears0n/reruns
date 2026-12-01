@@ -233,7 +233,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 16];
     // The system's random source on every platform. This read
     // /dev/urandom before, which Windows doesn't have, so the token

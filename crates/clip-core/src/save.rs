@@ -242,7 +242,8 @@ pub fn default_clips_dir() -> PathBuf {
         .join("Reruns")
 }
 
-fn sanitize(name: &str) -> String {
+/// The folder name a game's clips are saved under.
+pub fn sanitize(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| if c == '/' || c.is_control() { '_' } else { c })

@@ -208,6 +208,7 @@ export const api = {
   library: () => invoke<{ clips: Clip[]; games: GameEntry[]; screenshots: Screenshot[] }>('list_library'),
   deleteClip: (path: string) => invoke<void>('delete_clip', { path }),
   updateClip: (path: string, patch: ClipPatch) => invoke<Clip>('update_clip', { path, patch }),
+  moveClip: (path: string, game: GameEntry) => invoke<Clip>('move_clip', { path, game: game.name, steamAppId: game.steam_app_id }),
   reveal: (path: string) => invoke<void>('reveal_clip', { path }),
   openFolder: () => invoke<void>('open_clips_folder'),
   /** Rejects with a message naming the folder when it can't be opened. */

@@ -84,6 +84,18 @@
     return { rows: rows.slice(a, b), before: rows[a]?.top ?? 0, after: height - (rows[b]?.top ?? height) }
   })
 
+  /** The section scrolled into, once its own heading has gone by: its
+   *  heading stays at the top. */
+  const stuck = $derived.by(() => {
+    const at = viewTop - rootTop
+    let head: S | null = null
+    for (const r of layout.rows) {
+      if (r.top >= at) break
+      if ('head' in r) head = r.head
+    }
+    return head
+  })
+
   function scrollParent(el: HTMLElement): HTMLElement {
     let p = el.parentElement
     while (p) {
@@ -131,6 +143,13 @@
 </script>
 
 <div bind:this={root} style:padding-top="{shown.before}px" style:padding-bottom="{shown.after}px">
+  {#if stuck}
+    <!-- A copy over the cards, taking no room; the real heading is the one
+         read out. Above the scroller's 4 px top padding, so nothing shows over it. -->
+    <div class="sticky -top-1 z-10 h-0" aria-hidden="true" inert>
+      <div class="flex items-end gap-3 bg-canvas pb-3" style:height="{HEAD}px">{@render heading(stuck)}</div>
+    </div>
+  {/if}
   {#each shown.rows as row (row.id)}
     {#if 'head' in row}
       <div class="flex items-end gap-3 pb-3" style:height="{HEAD}px">{@render heading(row.head)}</div>

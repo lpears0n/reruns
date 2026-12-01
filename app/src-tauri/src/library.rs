@@ -5,7 +5,9 @@
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    io::ErrorKind,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::UNIX_EPOCH,
 };
 
@@ -49,6 +51,11 @@ pub struct Clip {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ClipMeta {
+    /// Stays with the clip when it is renamed or moved, so later APIs can
+    /// name it without its path. Given at save, or the first time a clip
+    /// without one is listed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub game: String,
     pub steam_app_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,18 +122,67 @@ impl ClipMeta {
     }
 }
 
+/// A new clip id: 128 random bits as hex.
+pub fn new_id() -> String {
+    crate::media_server::random_token()
+}
+
+/// Sidecars are read, changed and written whole. Every write holds this, so
+/// two writers (a change from the page, an id given while listing, a clip
+/// being saved) can't undo each other's work.
+static SIDECARS: Mutex<()> = Mutex::new(());
+
+fn sidecars() -> std::sync::MutexGuard<'static, ()> {
+    SIDECARS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn meta_path(clip: &Path) -> PathBuf {
     let mut p = clip.as_os_str().to_owned();
     p.push(".json");
     PathBuf::from(p)
 }
 
+/// Write a clip's whole sidecar, giving it an id if it has none.
+pub fn write_meta(clip: &Path, meta: &ClipMeta) -> Result<()> {
+    let _held = sidecars();
+    if meta.id.is_empty() {
+        let meta = ClipMeta {
+            id: new_id(),
+            ..meta.clone()
+        };
+        return write_sidecar(clip, &meta);
+    }
+    write_sidecar(clip, meta)
+}
+
 /// Whole or not at all (a temporary file moved over the old one): the
 /// storage limit reads `favorite` from here and must never catch it
-/// half-written.
-pub fn write_meta(clip: &Path, meta: &ClipMeta) -> Result<()> {
+/// half-written. Hold `sidecars()` from the read this write is based on.
+fn write_sidecar(clip: &Path, meta: &ClipMeta) -> Result<()> {
     clip_core::save::write_atomic(&meta_path(clip), serde_json::to_string(meta)?.as_bytes())?;
     Ok(())
+}
+
+/// The clip's sidecar after giving it an id, for clips saved before ids
+/// existed. A sidecar that can't be read is left alone (`Default` comes
+/// back, as `load` would show it).
+fn with_id(clip: &Path, game: &str) -> ClipMeta {
+    let _held = sidecars();
+    let mut meta = match read_sidecar(clip) {
+        Ok(Some(m)) => m,
+        Ok(None) => ClipMeta {
+            game: game.to_owned(),
+            ..Default::default()
+        },
+        Err(_) => return ClipMeta::default(),
+    };
+    if meta.id.is_empty() {
+        meta.id = new_id();
+        if let Err(e) = write_sidecar(clip, &meta) {
+            tracing::warn!("giving {} an id: {e:#}", clip.display());
+        }
+    }
+    meta
 }
 
 /// Whether a clip is starred: `Some(false)` when it has no sidecar, `None`
@@ -146,6 +202,89 @@ pub fn read_meta(clip: &Path) -> Option<ClipMeta> {
     serde_json::from_str(&std::fs::read_to_string(meta_path(clip)).ok()?).ok()
 }
 
+/// `None` when the clip has no sidecar; an error when it has one that can't
+/// be read (in use, damaged), which mustn't be written over.
+fn read_sidecar(clip: &Path) -> Result<Option<ClipMeta>> {
+    match std::fs::read_to_string(meta_path(clip)) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// File a clip under another game: the file and its sidecar move to that
+/// game's folder under the same name, and its cached images go with it.
+/// Never overwrites. Returns the clip as the page should now show it.
+pub fn move_to_game(
+    clips_dir: &Path,
+    path: &Path,
+    game: &str,
+    steam_app_id: Option<u32>,
+) -> Result<Clip> {
+    let root = clips_dir.canonicalize().context("clips folder missing")?;
+    let target = path.canonicalize().context("clip not found")?;
+    if !target.starts_with(&root) || target.extension().is_none_or(|e| e != "mp4") {
+        bail!("not a library clip: {}", path.display());
+    }
+    let folder = clip_core::save::sanitize(game);
+    let mut parts = Path::new(&folder).components();
+    let one_folder = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if game.trim().is_empty() || !one_folder {
+        bail!("not a game name: {game}");
+    }
+    let name = target.file_name().context("clip has no file name")?;
+    // As `scan` will list it, which is what the image cache is keyed by.
+    let to = clips_dir.join(&folder).join(name);
+    if to.exists() || meta_path(&to).exists() {
+        bail!("{game} already has a clip named {}", name.to_string_lossy());
+    }
+
+    let _held = sidecars();
+    let mut meta = read_sidecar(&target)
+        .context("the clip's details can't be read")?
+        .unwrap_or_default();
+    meta.game = game.to_owned();
+    meta.steam_app_id = steam_app_id;
+    if meta.id.is_empty() {
+        meta.id = new_id();
+    }
+    std::fs::create_dir_all(to.parent().context("clip has no folder")?)?;
+    // The new sidecar first: a clip that fails to move keeps its old one.
+    write_sidecar(&to, &meta)?;
+    if let Err(e) = std::fs::rename(&target, &to) {
+        let _ = std::fs::remove_file(meta_path(&to));
+        return Err(e).context("moving the clip");
+    }
+    let _ = std::fs::remove_file(meta_path(&target));
+    if let Some(dir) = target.parent()
+        && dir != root
+    {
+        let _ = std::fs::remove_dir(dir);
+    }
+    if let Ok((size, modified)) = file_times(&to) {
+        let ext = image_ext();
+        let (old, new) = (
+            cache_files(path, size, modified, ext),
+            cache_files(&to, size, modified, ext),
+        );
+        let cover = meta.cover.map(|at| (old.cover(at), new.cover(at)));
+        for (a, b) in [
+            (old.thumb, new.thumb),
+            (old.sprite, new.sprite),
+            (old.info, new.info),
+        ]
+        .into_iter()
+        .chain(cover)
+        {
+            let _ = std::fs::rename(a, b);
+        }
+    }
+    load_with(&to, &folder, meta)
+}
+
 /// Change a clip's user metadata, refusing anything outside the library.
 /// Returns the clip as the UI should now show it.
 pub fn update_meta(clips_dir: &Path, path: &Path, patch: MetaPatch) -> Result<Clip> {
@@ -155,32 +294,40 @@ pub fn update_meta(clips_dir: &Path, path: &Path, patch: MetaPatch) -> Result<Cl
         bail!("not a library clip: {}", path.display());
     }
     let read = || {
-        read_meta(&target).unwrap_or_else(|| ClipMeta {
+        let mut meta = read_meta(&target).unwrap_or_else(|| ClipMeta {
             game: target
                 .parent()
                 .and_then(Path::file_name)
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             ..Default::default()
-        })
+        });
+        if meta.id.is_empty() {
+            meta.id = new_id();
+        }
+        meta
     };
     let mut meta = read();
     let cover = meta.cover;
     meta.apply(patch.clone());
     if let Some(at) = meta.cover.filter(|_| meta.cover != cover) {
         // Before the sidecar names it: a frame that can't be read leaves the
-        // clip as it was. The decode takes a while, so the patch then goes
-        // onto the sidecar as it is now, not over a change saved meanwhile.
+        // clip as it was. The decode takes a while, so it runs before the
+        // sidecar is read again to take the patch.
         make_cover(path, at)?;
-        meta = read();
-        meta.apply(patch);
     }
-    write_meta(&target, &meta)?;
+    let meta = {
+        let _held = sidecars();
+        let mut meta = read();
+        meta.apply(patch);
+        write_sidecar(&target, &meta)?;
+        meta
+    };
     let game = meta.game.clone();
     // Under the path the page knows it by: the canonical one can differ
     // (`\\?\C:\…` on Windows, a resolved symlink), and the page matches
     // clips by path.
-    load(path, &game)
+    load_with(path, &game, meta)
 }
 
 /// Give an edit of `from` covering `start..end` (seconds) the same
@@ -188,6 +335,7 @@ pub fn update_meta(clips_dir: &Path, path: &Path, patch: MetaPatch) -> Result<Cl
 /// `slow`: the export's slow-motion range, already clamped to the trim.
 pub fn copy_meta(from: &Path, to: &Path, start: f64, end: f64, slow: Option<Slow>) {
     if let Some(mut m) = read_meta(from) {
+        m.id = new_id();
         m.markers = trim_markers(&m.markers, start, end, slow);
         m.cover = m
             .cover
@@ -301,11 +449,16 @@ pub fn is_edit(path: &Path) -> bool {
 pub fn list(clips_dir: &Path) -> Vec<Clip> {
     let mut clips: Vec<Clip> = scan(clips_dir)
         .into_iter()
-        .filter_map(|f| match load(&f.path, &f.game) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::warn!("skipping {}: {e:#}", f.path.display());
-                None
+        .filter_map(|f| {
+            let user = read_meta(&f.path)
+                .filter(|m| !m.id.is_empty())
+                .unwrap_or_else(|| with_id(&f.path, &f.game));
+            match load_with(&f.path, &f.game, user) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    tracing::warn!("skipping {}: {e:#}", f.path.display());
+                    None
+                }
             }
         })
         .collect();
@@ -366,12 +519,16 @@ fn file_times(path: &Path) -> Result<(u64, u64)> {
 /// video: `thumbnail`, `sprite` and `duration` are `None` until `generate`
 /// has run for this file.
 pub fn load(path: &Path, game: &str) -> Result<Clip> {
+    load_with(path, game, read_meta(path).unwrap_or_default())
+}
+
+/// `load` with the sidecar already read.
+fn load_with(path: &Path, game: &str, user: ClipMeta) -> Result<Clip> {
     let (size_bytes, created_ms) = file_times(path)?;
     let files = cache_files(path, size_bytes, created_ms, image_ext());
     let info = std::fs::read_to_string(&files.info)
         .ok()
         .and_then(|s| serde_json::from_str::<CachedInfo>(&s).ok());
-    let user = read_meta(path).unwrap_or_default();
     let cover = user.cover.map(|at| files.cover(at));
     // A picked cover not made here yet (the cache was cleared, the folder
     // came from another machine) counts as missing, so the pool makes it.
@@ -606,6 +763,90 @@ mod tests {
         clip_core::init().unwrap(); // `load` asks GStreamer for the image format
         assert!(load(&src, "Hades").unwrap().mixed_audio);
         assert!(!copied.mixed_audio);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listed_clips_get_an_id_that_stays() {
+        let dir = std::env::temp_dir().join(format!("reruns-ids-{}", std::process::id()));
+        let game = dir.join("Hades");
+        std::fs::create_dir_all(&game).unwrap();
+        let [bare, starred, damaged, edit] =
+            ["a.mp4", "b.mp4", "c.mp4", "b_edit.mp4"].map(|f| game.join(f));
+        for clip in [&bare, &starred, &damaged] {
+            std::fs::write(clip, b"x").unwrap();
+        }
+        write_sidecar(
+            &starred,
+            &ClipMeta {
+                game: "Hades".into(),
+                favorite: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(meta_path(&damaged), "{").unwrap();
+        clip_core::init().unwrap(); // `load` asks GStreamer for the image format
+
+        assert_eq!(list(&dir).len(), 3);
+        let (a, b) = (read_meta(&bare).unwrap(), read_meta(&starred).unwrap());
+        assert_eq!((a.game.as_str(), a.id.len()), ("Hades", 32));
+        assert!(b.favorite && !b.id.is_empty() && b.id != a.id);
+        // A sidecar that can't be read isn't replaced.
+        assert_eq!(std::fs::read_to_string(meta_path(&damaged)).unwrap(), "{");
+
+        list(&dir);
+        assert_eq!(read_meta(&bare).unwrap().id, a.id);
+        // An edit is a clip of its own.
+        copy_meta(&starred, &edit, 0.0, 1.0, None);
+        assert_ne!(read_meta(&edit).unwrap().id, b.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moves_a_clip_to_another_game_with_its_details() {
+        let dir = std::env::temp_dir().join(format!("reruns-move-{}", std::process::id()));
+        let (from, to) = (dir.join("Rainbow Six"), dir.join("Siege"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let clip = from.join("a.mp4");
+        std::fs::write(&clip, b"x").unwrap();
+        write_sidecar(
+            &clip,
+            &ClipMeta {
+                id: "abc".into(),
+                game: "Rainbow Six".into(),
+                favorite: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(to.join("taken.mp4"), b"x").unwrap();
+        clip_core::init().unwrap(); // `load` asks GStreamer for the image format
+
+        let mut bad = vec!["", " "];
+        if cfg!(windows) {
+            bad.extend([r"..\..\b", r"C:\b"]);
+        }
+        for name in bad {
+            assert!(move_to_game(&dir, &clip, name, None).is_err(), "{name:?}");
+        }
+        let moved = move_to_game(&dir, &clip, "Siege", Some(359550)).unwrap();
+        assert_eq!(moved.path, to.join("a.mp4"));
+        assert_eq!(
+            (moved.game.as_str(), moved.steam_app_id),
+            ("Siege", Some(359550))
+        );
+        let meta = read_meta(&moved.path).unwrap();
+        assert!(meta.favorite && meta.id == "abc");
+        // The old folder goes once it's empty.
+        assert!(!clip.exists() && !meta_path(&clip).exists() && !from.exists());
+
+        // Nothing is written over.
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("taken.mp4"), b"y").unwrap();
+        assert!(move_to_game(&dir, &from.join("taken.mp4"), "Siege", None).is_err());
+        assert_eq!(std::fs::read(to.join("taken.mp4")).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

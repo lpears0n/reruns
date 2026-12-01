@@ -477,6 +477,22 @@ async fn update_clip(
 }
 
 #[tauri::command]
+async fn move_clip(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    game: String,
+    steam_app_id: Option<u32>,
+) -> CmdResult<library::Clip> {
+    let dir = state.clips_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        library::move_to_game(&dir, &path, &game, steam_app_id)
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 async fn get_storage(state: State<'_, AppState>) -> CmdResult<storage::Usage> {
     let (dir, limit) = {
         let s = state.settings.lock().unwrap();
@@ -804,7 +820,36 @@ fn create_main(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     // resize edges of an undecorated window.
     #[cfg(windows)]
     let _ = window.set_decorations(false);
+    #[cfg(windows)]
+    no_browser_keys(&window);
     Ok(window)
+}
+
+/// Turn off WebView2's browser shortcuts: Ctrl+F opened Edge's find bar
+/// over the window controls, and F5 or Ctrl+R reloaded the page, losing an
+/// unsaved trim. Editing keys (copy, paste, undo, select all) still work.
+#[cfg(windows)]
+fn no_browser_keys(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+    let done = window.with_webview(|webview| {
+        // SAFETY: COM calls on the live controller Tauri hands us, on the
+        // thread it calls this from.
+        let set = unsafe {
+            webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.Settings())
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
+                .and_then(|settings| settings.SetAreBrowserAcceleratorKeysEnabled(false))
+        };
+        if let Err(e) = set {
+            tracing::warn!("can't turn off the webview's browser shortcuts: {e}");
+        }
+    });
+    if let Err(e) = done {
+        tracing::warn!("can't reach the webview to turn off its browser shortcuts: {e}");
+    }
 }
 
 /// Close the hidden main window now, unless it is in use: visible, or
@@ -1270,6 +1315,7 @@ pub fn run() {
             list_library,
             delete_clip,
             update_clip,
+            move_clip,
             get_storage,
             get_capabilities,
             choose_screen,

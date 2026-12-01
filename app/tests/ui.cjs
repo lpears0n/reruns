@@ -225,6 +225,12 @@ function mockBridge(data) {
           screenshots: data.screenshots,
         }
       }
+      if (cmd === 'move_clip') {
+        const c = data.list_clips.find((c) => c.path === args.path)
+        window.__moved = args
+        Object.assign(c, { game: args.game, steam_app_id: args.steamAppId, path: c.path.replace(/[^/]+(?=\/[^/]+$)/, args.game) })
+        return { ...c }
+      }
       if (cmd === 'delete_clip') {
         data.list_clips = data.list_clips.filter((c) => c.path !== args.path)
         data.screenshots = data.screenshots.filter((s) => s.path !== args.path)
@@ -685,9 +691,15 @@ async function runScenario(scenario, browser) {
     const height = await page.evaluate(() => document.querySelector('.library-scroll').scrollHeight)
     assert.ok(n > 0 && n < 60, `virtual grid should window ${data.list_clips.length} clips, rendered ${n}`)
     assert.ok(height > 20_000 && height < 200_000, `grid height ${height}px is wrong for ${data.list_clips.length} clips`)
-    // The rows drawn are the ones in view: a card and a day heading are on screen.
+    // The rows drawn are the ones in view: cards, and a group's heading once
+    // its row comes into view. The fixture's dates follow today's, so a month
+    // can fill the window where the scroll stopped: keep going to the next.
     assert.ok(await page.locator('.clip-grid > *').first().isVisible(), 'cards where the window is scrolled to')
-    assert.ok((await page.locator('main h2').count()) > 0, 'with their day headings')
+    for (let i = 0; i < 40 && !(await page.locator('main h2').count()); i++) {
+      await page.mouse.wheel(0, 600)
+      await page.waitForTimeout(16)
+    }
+    assert.ok((await page.locator('main h2').count()) > 0, 'with their group headings')
     await page.close()
     return
   }
@@ -1552,6 +1564,35 @@ async function sessionOrderScenario(browser) {
   await page.close()
 }
 
+// Change game, from a card's menu: a second menu of the other games, and the
+// clip leaves the game it was under.
+async function changeGameScenario(browser) {
+  const data = fixtures('full')
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' })
+  page.on('pageerror', (e) => { throw new Error(`page error in change game: ${e.message}`) })
+  await page.addInitScript(mockBridge, data)
+  await page.route('http://127.0.0.1:2/**', (r) => r.fulfill({ status: 404 }))
+  await page.goto(`http://localhost:${PORT}/`)
+  await selectGame(page, 'Hades II')
+  const shown = page.locator('main .media-card[data-clip-path]')
+  await shown.first().waitFor()
+  const before = await shown.count()
+  const moving = await shown.first().getAttribute('data-clip-path')
+  await shown.first().click({ button: 'right' })
+  await page.getByRole('menu', { name: 'Clip actions' }).getByRole('menuitem', { name: 'Change game…' }).click()
+  const games = page.getByRole('menu', { name: 'Change game' }).getByRole('menuitem')
+  await games.first().waitFor()
+  const names = await games.allInnerTexts()
+  assert.ok(names.length && !names.includes('Hades II'), `the other games: ${names}`)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await page.getByText(`Moved to ${names[1]}`).waitFor()
+  const moved = await page.evaluate(() => window.__moved)
+  assert.equal(moved.path, moving, 'the clip asked about moves')
+  await page.waitForFunction((n) => document.querySelectorAll('main .media-card[data-clip-path]').length === n, before - 1)
+  await page.close()
+}
+
 // The worst realistic data in the smallest window the app allows (900×600,
 // no system frame, so the window's own strip is the app's to draw):
 // nothing may run off an edge, sit under something else, or become
@@ -1998,6 +2039,8 @@ if (require.main === module) (async () => {
       console.log('ok  ux')
       await sessionOrderScenario(browser)
       console.log('ok  session order')
+      await changeGameScenario(browser)
+      console.log('ok  change game')
     }
   } finally {
     await browser.close()
