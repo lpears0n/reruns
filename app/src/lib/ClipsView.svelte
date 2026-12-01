@@ -46,6 +46,7 @@
     oncopy,
     onreveal,
     onfavorite,
+    onmove,
     onnotgame,
     onpick,
     onchoosescreen,
@@ -78,6 +79,8 @@
     /** Show the file in the system's file manager. */
     onreveal: (c: Clip | Screenshot) => void
     onfavorite: (c: Clip) => void
+    /** File the clip under another game. */
+    onmove: (c: Clip, g: GameEntry) => void
     /** Remove the game from the list and never detect it again. */
     onnotgame: (g: GameEntry) => void
     /** Open a video from anywhere on disk. */
@@ -235,9 +238,23 @@
   // the Menu key): a popover per card would be hundreds of them.
   let context: ReturnType<typeof Popover> | undefined = $state()
   let target = $state<Item | null>(null)
+  let menuAt = { x: 0, y: 0 }
   function menuFor(it: Item, x: number, y: number) {
     target = it
+    menuAt = { x, y }
     context?.openAt(x, y)
+  }
+
+  // Change game: a second menu where the first one was, of the other games.
+  let mover: ReturnType<typeof Popover> | undefined = $state()
+  const otherGames = $derived.by(() => {
+    const it = target
+    return it && 'clip' in it ? games.filter((g) => g.name !== it.clip.game) : []
+  })
+  function changeGame() {
+    context?.close()
+    // Once the first menu has given the focus back, so this one returns it there.
+    setTimeout(() => mover?.openAt(menuAt.x, menuAt.y))
   }
 
   /** Arrow keys move between cards, by where they are on screen. */
@@ -519,6 +536,7 @@
     <button class="menu-item" role="menuitem" onclick={() => onopen(clip, queue)}>Open</button>
     <button class="menu-item" role="menuitem" disabled={copyBlocked} onclick={() => oncopy(clip)} aria-keyshortcuts="Control+C">Copy clip<span class="menu-key" aria-hidden="true">Ctrl+C</span></button>
     <button class="menu-item" role="menuitem" onclick={() => onfavorite(clip)} aria-keyshortcuts="F">{clip.favorite ? 'Remove from favorites' : 'Add to favorites'}<span class="menu-key" aria-hidden="true">F</span></button>
+    <button class="menu-item" role="menuitem" disabled={!otherGames.length} onclick={changeGame}>Change game…</button>
     <button class="menu-item" role="menuitem" onclick={() => onreveal(clip)}>Show in folder</button>
     <button class="menu-item" role="menuitem" onclick={() => toggle(clip)}>{selected.has(clip.path) ? 'Deselect' : 'Select'}</button>
     <div class="menu-rule"></div>
@@ -530,6 +548,16 @@
     <button class="menu-item" role="menuitem" onclick={() => onreveal(shot)}>Show in folder</button>
     <div class="menu-rule"></div>
     <button class="menu-item text-danger" role="menuitem" onclick={() => target && removeItem(target)} aria-keyshortcuts="Delete">Delete<span class="menu-key" aria-hidden="true">Del</span></button>
+  {/if}
+</Popover>
+
+<Popover bind:this={mover} label="Change game" class="max-w-80">
+  {#if target && 'clip' in target}
+    {@const clip = target.clip}
+    <div class="px-2.5 pt-1 pb-1.5 text-caption text-muted">Move to</div>
+    {#each otherGames as g (g.name)}
+      <button class="menu-item" role="menuitem" onclick={() => onmove(clip, g)}><span class="truncate">{gameName(g.name)}</span></button>
+    {/each}
   {/if}
 </Popover>
 

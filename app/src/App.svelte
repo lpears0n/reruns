@@ -577,6 +577,18 @@
     }
   }
 
+  async function moveToGame(clip: Clip, to: GameEntry) {
+    try {
+      const moved = await api.moveClip(clip.path, to)
+      allClips = allClips.map((x) => (x.path === clip.path ? moved : x))
+      notify(`Moved to ${gameLabel(to.name)}`)
+    } catch (e) {
+      notify(sentence(e), true)
+    }
+    // The games' counts.
+    refreshLibrary()
+  }
+
   /** Throws so the hotkey binder can show the reason. */
   async function changeSettings(s: Settings) {
     await api.setSettings(s)
@@ -839,6 +851,7 @@
               oncopy={copyClip}
               onreveal={(c) => api.reveal(c.path).catch((e) => notify(sentence(e), true))}
               onfavorite={(c) => update(c, { favorite: !c.favorite })}
+              onmove={moveToGame}
               onnotgame={notGame}
               onpick={pickVideo}
               onchoosescreen={chooseScreen}

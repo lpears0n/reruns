@@ -212,6 +212,79 @@ fn read_sidecar(clip: &Path) -> Result<Option<ClipMeta>> {
     }
 }
 
+/// File a clip under another game: the file and its sidecar move to that
+/// game's folder under the same name, and its cached images go with it.
+/// Never overwrites. Returns the clip as the page should now show it.
+pub fn move_to_game(
+    clips_dir: &Path,
+    path: &Path,
+    game: &str,
+    steam_app_id: Option<u32>,
+) -> Result<Clip> {
+    let root = clips_dir.canonicalize().context("clips folder missing")?;
+    let target = path.canonicalize().context("clip not found")?;
+    if !target.starts_with(&root) || target.extension().is_none_or(|e| e != "mp4") {
+        bail!("not a library clip: {}", path.display());
+    }
+    let folder = clip_core::save::sanitize(game);
+    let mut parts = Path::new(&folder).components();
+    let one_folder = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if game.trim().is_empty() || !one_folder {
+        bail!("not a game name: {game}");
+    }
+    let name = target.file_name().context("clip has no file name")?;
+    // As `scan` will list it, which is what the image cache is keyed by.
+    let to = clips_dir.join(&folder).join(name);
+    if to.exists() || meta_path(&to).exists() {
+        bail!("{game} already has a clip named {}", name.to_string_lossy());
+    }
+
+    let _held = sidecars();
+    let mut meta = read_sidecar(&target)
+        .context("the clip's details can't be read")?
+        .unwrap_or_default();
+    meta.game = game.to_owned();
+    meta.steam_app_id = steam_app_id;
+    if meta.id.is_empty() {
+        meta.id = new_id();
+    }
+    std::fs::create_dir_all(to.parent().context("clip has no folder")?)?;
+    // The new sidecar first: a clip that fails to move keeps its old one.
+    write_sidecar(&to, &meta)?;
+    if let Err(e) = std::fs::rename(&target, &to) {
+        let _ = std::fs::remove_file(meta_path(&to));
+        return Err(e).context("moving the clip");
+    }
+    let _ = std::fs::remove_file(meta_path(&target));
+    if let Some(dir) = target.parent()
+        && dir != root
+    {
+        let _ = std::fs::remove_dir(dir);
+    }
+    if let Ok((size, modified)) = file_times(&to) {
+        let ext = image_ext();
+        let (old, new) = (
+            cache_files(path, size, modified, ext),
+            cache_files(&to, size, modified, ext),
+        );
+        let cover = meta.cover.map(|at| (old.cover(at), new.cover(at)));
+        for (a, b) in [
+            (old.thumb, new.thumb),
+            (old.sprite, new.sprite),
+            (old.info, new.info),
+        ]
+        .into_iter()
+        .chain(cover)
+        {
+            let _ = std::fs::rename(a, b);
+        }
+    }
+    load_with(&to, &folder, meta)
+}
+
 /// Change a clip's user metadata, refusing anything outside the library.
 /// Returns the clip as the UI should now show it.
 pub fn update_meta(clips_dir: &Path, path: &Path, patch: MetaPatch) -> Result<Clip> {
@@ -727,6 +800,53 @@ mod tests {
         // An edit is a clip of its own.
         copy_meta(&starred, &edit, 0.0, 1.0, None);
         assert_ne!(read_meta(&edit).unwrap().id, b.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moves_a_clip_to_another_game_with_its_details() {
+        let dir = std::env::temp_dir().join(format!("reruns-move-{}", std::process::id()));
+        let (from, to) = (dir.join("Rainbow Six"), dir.join("Siege"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let clip = from.join("a.mp4");
+        std::fs::write(&clip, b"x").unwrap();
+        write_sidecar(
+            &clip,
+            &ClipMeta {
+                id: "abc".into(),
+                game: "Rainbow Six".into(),
+                favorite: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(to.join("taken.mp4"), b"x").unwrap();
+        clip_core::init().unwrap(); // `load` asks GStreamer for the image format
+
+        let mut bad = vec!["", " "];
+        if cfg!(windows) {
+            bad.extend([r"..\..\b", r"C:\b"]);
+        }
+        for name in bad {
+            assert!(move_to_game(&dir, &clip, name, None).is_err(), "{name:?}");
+        }
+        let moved = move_to_game(&dir, &clip, "Siege", Some(359550)).unwrap();
+        assert_eq!(moved.path, to.join("a.mp4"));
+        assert_eq!(
+            (moved.game.as_str(), moved.steam_app_id),
+            ("Siege", Some(359550))
+        );
+        let meta = read_meta(&moved.path).unwrap();
+        assert!(meta.favorite && meta.id == "abc");
+        // The old folder goes once it's empty.
+        assert!(!clip.exists() && !meta_path(&clip).exists() && !from.exists());
+
+        // Nothing is written over.
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("taken.mp4"), b"y").unwrap();
+        assert!(move_to_game(&dir, &from.join("taken.mp4"), "Siege", None).is_err());
+        assert_eq!(std::fs::read(to.join("taken.mp4")).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

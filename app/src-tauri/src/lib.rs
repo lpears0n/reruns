@@ -477,6 +477,22 @@ async fn update_clip(
 }
 
 #[tauri::command]
+async fn move_clip(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    game: String,
+    steam_app_id: Option<u32>,
+) -> CmdResult<library::Clip> {
+    let dir = state.clips_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        library::move_to_game(&dir, &path, &game, steam_app_id)
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 async fn get_storage(state: State<'_, AppState>) -> CmdResult<storage::Usage> {
     let (dir, limit) = {
         let s = state.settings.lock().unwrap();
@@ -1299,6 +1315,7 @@ pub fn run() {
             list_library,
             delete_clip,
             update_clip,
+            move_clip,
             get_storage,
             get_capabilities,
             choose_screen,
