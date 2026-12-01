@@ -1224,6 +1224,24 @@ of the screen, so 3 of the 11 clips that night showed a browser, Steam or
 a subway game under Roblox's or Rainbow Six's name (Roblox was marked "not
 a game" at 02:38 local). Rainbow Six clip pacing scored 10.3% and 4.1%.
 
+Features the owner picked for 2.0.0:
+- Clip id: `ClipMeta.id`, 128 random bits as hex. `write_meta` gives one
+  to new sidecars; `list` gives one to clips without (`with_id`, which
+  leaves an unreadable sidecar alone); `copy_meta` gives an edit its own.
+  Every sidecar write holds `SIDECARS`, so listing and a page change can't
+  undo each other. Not sent to the page yet.
+- Change game: card menu → Change game… → a second menu of the library's
+  other games. `library::move_to_game` writes the new sidecar, renames the
+  file (never over another), drops the old sidecar and moves the cached
+  images to the new path's key. Library card menu only, not the viewer
+  (its video is reading the file).
+- Held heading: `VirtualGrid` draws a copy of the current section's
+  heading, `sticky` at the scroller's top, once the real one has gone by.
+  `scroll-padding-top` keeps a focused card out from under it.
+- Windows recording follows the game in front: another game in the
+  foreground for `SWITCH_AFTER` (10 s) stops the recording; the next scan
+  starts the game in front. Linux is unchanged (KWin's list has no focus).
+
 ## Next, in order
 1. v1.0.0: owner adds the updater key secrets (`docs/RELEASING.md`), then
    tags `v1.0.0` on `main`; the Release workflow makes the draft. Owner
