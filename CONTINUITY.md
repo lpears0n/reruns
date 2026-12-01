@@ -1195,6 +1195,35 @@ run lists the real installers. Not run: a tag build (draft release,
 After the PR merges: tag `v2.0.0-beta.1` on `main`'s merge commit, then
 publish the draft as a pre-release.
 
+## v2.0.0 prepared (2026-12-01, branch `release/prepare-v2-0-0`)
+
+Version 2.0.0 in the same five places as the beta; notes in
+`docs/release-notes/v2.0.0.md` cover everything since 1.2.0, because 1.2.0
+copies update straight to it. Fixes from the owner's 2026-12-01 clips and
+log:
+- Rainbow Six Siege now runs a copy of its exe from
+  `%LOCALAPPDATA%\ubisoft\r6s\multiexe`, outside its Steam folder. It
+  matched only Windows' known-games list, so clips went to "Rainbow Six"
+  with no app id or art. The scanner now names a known game by the one
+  Steam install holding an exe of the same file name at its top level
+  (`SteamIndex::copied_from`). Checked against the owner's real Steam
+  library: 359550. The two clips already in `Videos\Reruns\Rainbow Six`
+  were left as they are.
+- Ctrl+F in the viewer opened WebView2's find bar over the window
+  controls (the viewer's key handler and the library's, which is behind
+  it, both let it through). Browser accelerator keys are now off on the
+  main window (`no_browser_keys`, `ICoreWebView2Settings3`). Built and
+  clippy-clean; not yet pressed in the real window.
+- The viewer's picture was capped at 1080 px wide; it now takes the
+  window's width (height still limits 16:9 and taller pictures).
+- `ui.cjs big` failed on 2026-12-01 because its dates follow today's and
+  the scroll stopped inside a month group; it now scrolls on to a heading.
+
+Seen and left alone: with HDR compatibility the clip is the game's area
+of the screen, so 3 of the 11 clips that night showed a browser, Steam or
+a subway game under Roblox's or Rainbow Six's name (Roblox was marked "not
+a game" at 02:38 local). Rainbow Six clip pacing scored 10.3% and 4.1%.
+
 ## Next, in order
 1. v1.0.0: owner adds the updater key secrets (`docs/RELEASING.md`), then
    tags `v1.0.0` on `main`; the Release workflow makes the draft. Owner
