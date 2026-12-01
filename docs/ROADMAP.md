@@ -44,7 +44,7 @@ it when every box under "Must have" is ticked.
 
 **Should have** (changes stored data, so it belongs in a major version)
 
-- [ ] A stable id in each clip's `.mp4.json` sidecar, so later APIs stop
+- [x] A stable id in each clip's `.mp4.json` sidecar, so later APIs stop
   identifying clips by absolute path. Clips without one get it the first
   time they are listed. This is the first step toward watching clips from
   a phone.
