@@ -572,7 +572,8 @@
   .view-button:active { background: var(--color-hover); transition-duration: 0s; }
   .menu-label { padding: 6px 10px 4px 36px; color: var(--color-muted); font-size: 12px; line-height: 18px; }
   .active-tag { min-width: 0; max-width: 100px; }
-  .library-scroll { position: relative; scrollbar-gutter: stable; }
+  /* Room for the heading held at the top, so a card focused from the keyboard isn't under it. */
+  .library-scroll { position: relative; scrollbar-gutter: stable; scroll-padding-top: 36px; }
   .section-heading { max-width: 100%; }
   .section-heading :global(h2) { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--color-fg); }
   .selection-toolbar { display: flex; flex: none; align-items: center; gap: 12px; min-height: 44px; padding: 6px 32px; background: var(--color-chrome); font-size: 13px; }
