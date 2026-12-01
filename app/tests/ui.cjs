@@ -685,9 +685,15 @@ async function runScenario(scenario, browser) {
     const height = await page.evaluate(() => document.querySelector('.library-scroll').scrollHeight)
     assert.ok(n > 0 && n < 60, `virtual grid should window ${data.list_clips.length} clips, rendered ${n}`)
     assert.ok(height > 20_000 && height < 200_000, `grid height ${height}px is wrong for ${data.list_clips.length} clips`)
-    // The rows drawn are the ones in view: a card and a day heading are on screen.
+    // The rows drawn are the ones in view: cards, and a group's heading once
+    // its row comes into view. The fixture's dates follow today's, so a month
+    // can fill the window where the scroll stopped: keep going to the next.
     assert.ok(await page.locator('.clip-grid > *').first().isVisible(), 'cards where the window is scrolled to')
-    assert.ok((await page.locator('main h2').count()) > 0, 'with their day headings')
+    for (let i = 0; i < 40 && !(await page.locator('main h2').count()); i++) {
+      await page.mouse.wheel(0, 600)
+      await page.waitForTimeout(16)
+    }
+    assert.ok((await page.locator('main h2').count()) > 0, 'with their group headings')
     await page.close()
     return
   }
